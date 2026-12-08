@@ -320,6 +320,43 @@ async def test_api_401_recovers_with_rotated_token(hass: HomeAssistant, api) -> 
     assert not hass.config_entries.flow.async_progress()
 
 
+async def test_api_401_and_page_403_asks_for_reauth(hass: HomeAssistant, api) -> None:
+    """Real expired session: the API says 401 and the website answers 403."""
+    api.active.side_effect = DeliverooAuthError()
+    api.account.side_effect = DeliverooBlockedError("HTTP 403 on orders page", 403)
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="it_123", data={CONF_MARKET: "it", CONF_TOKEN: "OLD"})
+    entry.add_to_hass(hass)
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    flows = hass.config_entries.flow.async_progress()
+    assert len(flows) == 1 and flows[0]["context"]["source"] == "reauth"
+
+
+async def test_status_401_and_page_403_asks_for_reauth(hass: HomeAssistant, api) -> None:
+    """Same while tracking an order with no sharing token yet."""
+    api.status.side_effect = DeliverooAuthError()
+    api.account.side_effect = DeliverooBlockedError("HTTP 403 on orders page", 403)
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="it_123", data={CONF_MARKET: "it", CONF_TOKEN: "OLD"})
+    entry.add_to_hass(hass)
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    flows = hass.config_entries.flow.async_progress()
+    assert len(flows) == 1 and flows[0]["context"]["source"] == "reauth"
+
+
+@pytest.mark.parametrize("status_code", [429, 503])
+async def test_api_401_and_page_rate_limited_retries(hass: HomeAssistant, api, status_code) -> None:
+    """A transient block during recovery must not ask the user for a new cookie."""
+    api.active.side_effect = DeliverooAuthError()
+    api.account.side_effect = DeliverooBlockedError(f"HTTP {status_code} on orders page", status_code)
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="it_123", data={CONF_MARKET: "it", CONF_TOKEN: "OLD"})
+    entry.add_to_hass(hass)
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.state is config_entries.ConfigEntryState.SETUP_RETRY
+    assert not hass.config_entries.flow.async_progress()
+
+
 async def test_api_401_with_same_token_asks_for_reauth(hass: HomeAssistant, api) -> None:
     """Website still logged in but hands back the same rejected token."""
     api.active.side_effect = DeliverooAuthError()

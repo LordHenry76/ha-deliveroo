@@ -90,7 +90,16 @@ class DeliverooAuthError(DeliverooError):
 
 
 class DeliverooBlockedError(DeliverooError):
-    """The request was rejected by Deliveroo's bot protection."""
+    """The request was rejected by Deliveroo's bot protection or rate limiting.
+
+    ``status`` is the HTTP status code, when there is one. The orders page also
+    answers 403 to a session it no longer recognises, so a 403 only means
+    "blocked" when the API itself still accepts the token.
+    """
+
+    def __init__(self, message: str = "", status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 def decode_jwt_payload(segment: str) -> dict[str, Any]:
@@ -454,7 +463,7 @@ class DeliverooClient:
         if status == 401:
             raise DeliverooAuthError("HTTP 401 on orders page")
         if status in (403, 429, 503):
-            raise DeliverooBlockedError(f"HTTP {status} on orders page")
+            raise DeliverooBlockedError(f"HTTP {status} on orders page", status)
         if status != 200:
             raise DeliverooError(f"HTTP {status} on orders page")
         return parse_orders_page(body)
@@ -493,7 +502,7 @@ class DeliverooClient:
         if status == 401:
             raise DeliverooAuthError(f"HTTP 401 on {what}")
         if status in (403, 429, 503):
-            raise DeliverooBlockedError(f"HTTP {status} on {what}")
+            raise DeliverooBlockedError(f"HTTP {status} on {what}", status)
         if status != 200:
             raise DeliverooError(f"HTTP {status} on {what}")
         try:
