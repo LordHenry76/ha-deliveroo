@@ -28,6 +28,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import math
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -48,7 +49,7 @@ STATUS_PATH = "/consumer/v2-6/consumer_order_statuses/{order_id}"
 ORDER_HISTORY_PATH = "/consumer/order-history/v1/orders"
 USER_PATH = "/orderapp/v1/users/{customer_id}"
 
-# Only "it" has been verified end to end. The others follow the same pattern
+# "it" and "fr" have been verified end to end. The others follow the same pattern
 # (web domain + api.<market>.deliveroo.com) and are considered experimental.
 MARKETS: dict[str, dict[str, str]] = {
     "it": {"web": "https://deliveroo.it", "api": "https://api.it.deliveroo.com", "lang": "it"},
@@ -74,6 +75,9 @@ TERMINAL_STATUSES = {
 _NEXT_DATA_RE = re.compile(
     r'<script[^>]*id="__NEXT_DATA__"[^>]*>(.*?)</script>', re.DOTALL
 )
+# Replaces the rider's name in Deliveroo's messages.
+_RIDER_LABEL = {"fr": "Votre livreur", "it": "Il tuo rider", "en": "Your rider"}
+
 _JWT_RE = re.compile(r"eyJ[A-Za-z0-9_-]+\.(eyJ[A-Za-z0-9_-]+)\.[A-Za-z0-9_-]+")
 
 
@@ -217,6 +221,64 @@ def _parse_datetime(value: Any) -> datetime | None:
     return parsed if parsed.tzinfo else None
 
 
+def decode_polyline(encoded: str) -> list[tuple[float, float]]:
+    """Decode a Google encoded polyline (precision 1e5) into (lat, lon) points."""
+    points: list[tuple[float, float]] = []
+    index = lat = lon = 0
+    length = len(encoded)
+    try:
+        while index < length:
+            deltas = []
+            for _ in range(2):
+                shift = result = 0
+                while True:
+                    byte = ord(encoded[index]) - 63
+                    index += 1
+                    result |= (byte & 0x1F) << shift
+                    shift += 5
+                    if byte < 0x20:
+                        break
+                deltas.append(~(result >> 1) if result & 1 else result >> 1)
+            lat += deltas[0]
+            lon += deltas[1]
+            points.append((lat / 1e5, lon / 1e5))
+    except IndexError:
+        _LOGGER.debug("Truncated route polyline, keeping %s points", len(points))
+    return points
+
+
+def haversine_km(a: tuple[float, float], b: tuple[float, float]) -> float:
+    """Great-circle distance between two (lat, lon) points, in km."""
+    lat1, lon1, lat2, lon2 = map(math.radians, (*a, *b))
+    h = (
+        math.sin((lat2 - lat1) / 2) ** 2
+        + math.cos(lat1) * math.cos(lat2) * math.sin((lon2 - lon1) / 2) ** 2
+    )
+    return 2 * 6371.0088 * math.asin(math.sqrt(h))
+
+
+@dataclass(slots=True)
+class DeliverooRider:
+    """The rider on the map: only sent while ``show_map`` is true.
+
+    The rider's name is deliberately not kept (third-party personal data).
+    """
+
+    latitude: float | None
+    longitude: float | None
+    vehicle_type: str | None = None
+    icon_url: str | None = None
+    # Remaining route, from the rider to the customer; empty once nearby.
+    route: list[tuple[float, float]] = field(default_factory=list)
+
+    @property
+    def position(self) -> tuple[float, float] | None:
+        """(lat, lon) of the rider, if known."""
+        if self.latitude is None or self.longitude is None:
+            return None
+        return (self.latitude, self.longitude)
+
+
 @dataclass(slots=True)
 class DeliverooOrderStatus:
     """Live tracking data for one order."""
@@ -239,7 +301,29 @@ class DeliverooOrderStatus:
     rider_status: str | None = None
     estimated_delivery: datetime | None = None
     steps: list[DeliverooStep] = field(default_factory=list)
+    rider: DeliverooRider | None = None
+    customer_location: tuple[float, float] | None = None
+    # Minutes until the rider reaches the customer (analytics.rider_route_duration).
+    rider_minutes: int | None = None
     raw_attributes: dict[str, Any] = field(default_factory=dict, repr=False)
+    raw_included: list[dict[str, Any]] = field(default_factory=list, repr=False)
+
+    @property
+    def rider_distance(self) -> float | None:
+        """Km left to the customer: along the route, else as the crow flies.
+
+        ``analytics.rider_route_distance`` is not used: it jumps randomly.
+        """
+        rider = self.rider
+        if rider is None or (position := rider.position) is None:
+            return None
+        if len(rider.route) >= 2:
+            return sum(
+                haversine_km(a, b) for a, b in zip(rider.route, rider.route[1:])
+            )
+        if self.customer_location is not None:
+            return haversine_km(position, self.customer_location)
+        return None
 
     @property
     def step_index(self) -> int | None:
@@ -354,16 +438,100 @@ def parse_order_list(payload: Any) -> list[DeliverooOrder]:
     return orders
 
 
-def parse_order_status(order_id: str, payload: dict[str, Any]) -> DeliverooOrderStatus:
+def _coordinates(attrs: dict[str, Any]) -> tuple[float, float] | None:
+    lat, lon = attrs.get("latitude"), attrs.get("longitude")
+    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (lat, lon)):
+        return None
+    return (float(lat), float(lon))
+
+
+def _parse_rider(included: list[dict[str, Any]]) -> tuple[
+    DeliverooRider | None, tuple[float, float] | None, set[str]
+]:
+    """Return the rider, the customer location and the riders' names.
+
+    The ``RIDER`` location id is ``rider-`` + the id of the ``rider`` entry.
+    """
+    locations: dict[str, tuple[float, float]] = {}
+    customer: tuple[float, float] | None = None
+    riders: dict[str, dict[str, Any]] = {}
+    for item in included:
+        attrs = item.get("attributes")
+        if not isinstance(attrs, dict):
+            continue
+        if item.get("type") == "rider":
+            riders[str(item.get("id"))] = attrs
+        elif item.get("type") == "location":
+            coordinates = _coordinates(attrs)
+            if coordinates is None:
+                continue
+            if attrs.get("type") == "RIDER":
+                locations[str(item.get("id"))] = coordinates
+            elif attrs.get("type") == "CUSTOMER" and customer is None:
+                customer = coordinates
+
+    names = {
+        name.strip()
+        for attrs in riders.values()
+        if isinstance(name := attrs.get("name"), str) and name.strip()
+    }
+    if not locations and not riders:
+        return None, customer, names
+    rider_id = next(iter(riders), None)
+    position = locations.get(f"rider-{rider_id}")
+    if position is None and len(locations) == 1 and len(riders) <= 1:
+        position = next(iter(locations.values()))
+    attrs = riders.get(rider_id, {}) if rider_id is not None else {}
+
+    polyline = attrs.get("route_polyline_points")
+    vehicle = attrs.get("vehicle_type")
+    icon = attrs.get("map_icon_url")
+    return (
+        DeliverooRider(
+            latitude=position[0] if position else None,
+            longitude=position[1] if position else None,
+            vehicle_type=vehicle if isinstance(vehicle, str) and vehicle else None,
+            icon_url=icon.replace("{w}", "128") if isinstance(icon, str) and icon else None,
+            route=decode_polyline(polyline) if isinstance(polyline, str) else [],
+        ),
+        customer,
+        names,
+    )
+
+
+def _strip_names(text: Any, names: set[str], lang: str) -> Any:
+    """Replace the rider's name in a message with a neutral label."""
+    if not isinstance(text, str):
+        return text
+    label = _RIDER_LABEL.get(lang, _RIDER_LABEL["en"])
+    for name in names:
+        if text.startswith(name):
+            text = label + text[len(name) :]
+        text = text.replace(name, label[0].lower() + label[1:])
+    return text
+
+
+def parse_order_status(
+    order_id: str, payload: dict[str, Any], lang: str = "en"
+) -> DeliverooOrderStatus:
     """Parse a consumer_order_statuses JSON:API document."""
     data = payload.get("data") or {}
-    attrs: dict[str, Any] = data.get("attributes") or {}
+    attrs: dict[str, Any] = dict(data.get("attributes") or {})
+    included = [i for i in payload.get("included") or [] if isinstance(i, dict)]
 
     order_attrs: dict[str, Any] = {}
-    for item in payload.get("included") or []:
+    for item in included:
         if item.get("type") == "order":
             order_attrs = item.get("attributes") or {}
             break
+    rider, customer, names = _parse_rider(included)
+    for key in ("message", "advisory"):
+        attrs[key] = _strip_names(attrs.get(key), names, lang)
+    is_completed = bool(attrs.get("is_completed"))
+    is_failed = bool(attrs.get("is_failed"))
+    # Deliveroo only shows the rider while the map is on.
+    if attrs.get("show_map") is not True or is_completed or is_failed:
+        rider = None
 
     progress = attrs.get("current_progress_percentage")
     analytics = attrs.get("analytics") if isinstance(attrs.get("analytics"), dict) else {}
@@ -379,6 +547,12 @@ def parse_order_status(order_id: str, payload: dict[str, Any]) -> DeliverooOrder
         if isinstance(step, dict)
     ]
     rider_code = attrs.get("rider_validation_code_s") or attrs.get("rider_validation_code")
+    # Only the leg to the customer: TO_RESTAURANT minutes would fire automations early.
+    minutes = (
+        analytics.get("rider_route_duration")
+        if attrs.get("rider_route") == "TO_CUSTOMER"
+        else None
+    )
 
     return DeliverooOrderStatus(
         order_id=str(order_id),
@@ -389,8 +563,8 @@ def parse_order_status(order_id: str, payload: dict[str, Any]) -> DeliverooOrder
         progress=int(progress) if isinstance(progress, (int, float)) else None,
         rider_route=attrs.get("rider_route"),
         rider_code=str(rider_code) if rider_code not in (None, "") else None,
-        is_completed=bool(attrs.get("is_completed")),
-        is_failed=bool(attrs.get("is_failed")),
+        is_completed=is_completed,
+        is_failed=is_failed,
         restaurant_name=(order_attrs.get("restaurant_name") or "").strip() or None,
         order_number=order_attrs.get("order_number"),
         sharing_token=order_attrs.get("sharing_token"),
@@ -399,7 +573,13 @@ def parse_order_status(order_id: str, payload: dict[str, Any]) -> DeliverooOrder
         rider_status=analytics.get("rider_status"),
         estimated_delivery=_parse_datetime(analytics.get("estimated_delivery_time")),
         steps=steps,
+        rider=rider,
+        customer_location=customer,
+        rider_minutes=int(minutes)
+        if isinstance(minutes, (int, float)) and not isinstance(minutes, bool)
+        else None,
         raw_attributes=attrs,
+        raw_included=[i for i in included if i.get("type") in ("location", "rider")],
     )
 
 
@@ -548,4 +728,4 @@ class DeliverooClient:
             bearer=None if sharing_token else (bearer or self._token),
             params=params,
         )
-        return parse_order_status(order_id, payload)
+        return parse_order_status(order_id, payload, self._market["lang"])

@@ -126,8 +126,9 @@ class DeliverooCoordinator(DataUpdateCoordinator[DeliverooData]):
             SIMULATION_DURATION.total_seconds(),
             lang=self.client.language,
             start_local=dt_util.as_local(start),
+            home=(self.hass.config.latitude, self.hass.config.longitude),
         )
-        status = parse_order_status(DEMO_ORDER_ID, payload)
+        status = parse_order_status(DEMO_ORDER_ID, payload, self.client.language)
         self._fire_event_if_changed(status, simulated=True)
         if status.is_completed:
             # Show "completed" until the next regular poll, then back to normal.
