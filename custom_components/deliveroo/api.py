@@ -504,10 +504,11 @@ def _strip_names(text: Any, names: set[str], lang: str) -> Any:
     if not isinstance(text, str):
         return text
     label = _RIDER_LABEL.get(lang, _RIDER_LABEL["en"])
-    for name in names:
-        if text.startswith(name):
-            text = label + text[len(name) :]
-        text = text.replace(name, label[0].lower() + label[1:])
+    lower = label[0].lower() + label[1:]
+    # Whole words only ("Ali" must not match "Alimenti"); longest name first.
+    for name in sorted(names, key=len, reverse=True):
+        pattern = re.compile(rf"(?<!\w){re.escape(name)}(?!\w)")
+        text = pattern.sub(lambda m: label if m.start() == 0 else lower, text)
     return text
 
 

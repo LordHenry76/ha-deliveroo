@@ -501,6 +501,16 @@ def test_parse_status_strips_the_rider_name() -> None:
     assert status.advisory == "Your rider a une autre commande"
 
 
+def test_strip_names_whole_words_only() -> None:
+    names = {"Ali", "Ali Ben"}
+    assert (
+        api._strip_names("Ali porta gli Alimenti, Ali.", names, "it")
+        == "Il tuo rider porta gli Alimenti, il tuo rider."
+    )
+    assert api._strip_names("Ali Ben arrive", names, "fr") == "Votre livreur arrive"
+    assert api._strip_names(None, names, "en") is None
+
+
 def test_demo_payload_drives_a_rider_to_home() -> None:
     from datetime import datetime, timedelta, timezone
 
