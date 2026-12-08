@@ -458,6 +458,48 @@ def test_parse_status_without_rider() -> None:
     assert status.rider.position is None and status.rider_distance is None
 
 
+def test_parse_status_rider_only_while_the_map_is_on() -> None:
+    for change in ({"show_map": False}, {"is_completed": True}, {"is_failed": True}):
+        payload = load_fixture("order_status_fr_en_route.json")
+        payload["data"]["attributes"].update(change)
+        assert api.parse_order_status("1", payload).rider is None, change
+
+
+def test_parse_status_minutes_only_to_the_customer() -> None:
+    payload = load_fixture("order_status_fr_en_route.json")
+    payload["data"]["attributes"]["rider_route"] = "TO_RESTAURANT"
+    assert api.parse_order_status("1", payload).rider_minutes is None
+
+
+def test_parse_status_no_position_from_another_rider() -> None:
+    payload = load_fixture("order_status_fr_en_route.json")
+    rider_location = next(
+        i for i in payload["included"]
+        if i["type"] == "location" and i["attributes"]["type"] == "RIDER"
+    )
+    rider_location["id"] = "rider-someone-else"
+    # A single unmatched location is still this rider's
+    assert api.parse_order_status("1", payload).rider.position == (48.8656, 2.3402)
+    payload["included"].append(
+        {**rider_location, "id": "rider-another", "attributes": {**rider_location["attributes"]}}
+    )
+    assert api.parse_order_status("1", payload).rider.position is None
+
+
+def test_parse_status_strips_the_rider_name() -> None:
+    status = api.parse_order_status(
+        "1", load_fixture("order_status_fr_nearby.json"), lang="fr"
+    )
+    assert status.message == "Votre livreur est à proximité"
+    assert "Rider Name" not in repr(status)
+    payload = load_fixture("order_status_fr_nearby.json")
+    payload["data"]["attributes"]["advisory"] = "Rider Name a une autre commande"
+    payload["data"]["attributes"]["message"] = "Say hi to Rider Name"
+    status = api.parse_order_status("1", payload)
+    assert status.message == "Say hi to your rider"
+    assert status.advisory == "Your rider a une autre commande"
+
+
 def test_demo_payload_drives_a_rider_to_home() -> None:
     from datetime import datetime, timedelta, timezone
 

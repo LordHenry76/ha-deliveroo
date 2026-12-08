@@ -32,6 +32,8 @@ TO_REDACT = {
     "chat_button",
     "delivery_drn",
 }
+# The rider and location entries' ids carry the rider's UUID.
+TO_REDACT_INCLUDED = TO_REDACT | {"id"}
 
 
 async def async_get_config_entry_diagnostics(
@@ -69,6 +71,6 @@ async def async_get_config_entry_diagnostics(
                 "route_points": len(status.rider.route),
             },
             "raw_attributes": async_redact_data(status.raw_attributes, TO_REDACT),
-            "raw_included": async_redact_data(status.raw_included, TO_REDACT),
+            "raw_included": async_redact_data(status.raw_included, TO_REDACT_INCLUDED),
         },
     }

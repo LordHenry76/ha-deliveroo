@@ -557,7 +557,7 @@ async def test_rider_tracker_and_sensors(hass: HomeAssistant, api) -> None:
     api.status.return_value = fixture_status("order_status_fr_en_route.json")
     await tick(hass, ACTIVE_INTERVAL)
     tracker = hass.states.get("device_tracker.deliveroo_rider")
-    assert tracker.state == "not_home"
+    assert tracker.state == "Delivering"
     assert tracker.attributes["latitude"] == 48.8656
     assert tracker.attributes["longitude"] == 2.3402
     assert tracker.attributes["source_type"] == "gps"
@@ -580,6 +580,7 @@ async def test_rider_tracker_and_sensors(hass: HomeAssistant, api) -> None:
     assert {i["attributes"]["type"] for i in diag["status"]["raw_included"] if i["type"] == "location"} == {
         "CUSTOMER", "RIDER"
     }
+    assert all(i["id"] == "**REDACTED**" for i in diag["status"]["raw_included"])
 
     # Delivered: the rider leaves the map
     api.status.return_value = status(message="Livrée", is_completed=True)
@@ -608,6 +609,8 @@ async def test_simulated_rider_drives_to_home(hass: HomeAssistant, api, freezer)
     assert distances == sorted(distances, reverse=True) and distances[-1] < 0.1
     tracker = hass.states.get("device_tracker.deliveroo_rider")
     assert tracker.attributes["latitude"] == pytest.approx(hass.config.latitude, abs=0.001)
+    # At the door, inside the home zone: still not "home"
+    assert tracker.state == "Delivering"
 
 
 # ── Demo order ───────────────────────────────────────────────────────────────

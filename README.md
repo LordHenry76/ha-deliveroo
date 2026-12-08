@@ -62,8 +62,8 @@ Things to know:
 | `sensor.<name>_progress` | Progress in % |
 | `sensor.<name>_rider_code` | Code to give to the rider |
 | `sensor.<name>_restaurant` | Restaurant name |
-| `device_tracker.<name>_rider` | Live GPS position of the rider while they bring the order (unknown the rest of the time). Picture: Deliveroo's vehicle icon. Attributes: `vehicle_type`, `rider_route`, `rider_status`, `route` (remaining route as `[lat, lon]` pairs, not recorded) |
-| `sensor.<name>_rider_arrival_in` | Minutes until the rider reaches you, as computed by Deliveroo |
+| `device_tracker.<name>_rider` | Live GPS position of the rider while they bring the order (unknown the rest of the time). State: `Delivering`, never a zone such as `home`, so presence automations ignore the rider. Picture: Deliveroo's vehicle icon. Attributes: `vehicle_type`, `rider_route`, `rider_status`, `route` (remaining route as `[lat, lon]` pairs, not recorded) |
+| `sensor.<name>_rider_arrival_in` | Minutes until the rider reaches you, as computed by Deliveroo (only on the way to you) |
 | `sensor.<name>_rider_distance` | Km left along the rider's route (as the crow flies once the rider is nearby) |
 | `button.<name>_refresh_now` | Check for a new order immediately |
 | `button.<name>_simulate_order` | Replay a demo order (see below) |
@@ -71,7 +71,8 @@ Things to know:
 Entity ids follow your Home Assistant language (e.g. `sensor.<name>_fase` in Italian, `sensor.<name>_etape` in French).
 
 Deliveroo only sends the rider's position once they are heading to you (from the "in transit"
-step until delivery), never while they go to the restaurant. The rider's name is not stored.
+step until delivery), never while they go to the restaurant. The rider's name is not stored: in Deliveroo's messages
+it is replaced by "Your rider" ("Votre livreur", "Il tuo rider").
 To see the rider on a dashboard, a standard map card is enough:
 
 ```yaml
@@ -165,7 +166,7 @@ to the API host (`api.<country>.deliveroo.com`):
 ## Diagnostics
 
 **Settings → Devices & services → Deliveroo → ⋮ → Download diagnostics** exports the raw
-order status and the map entries (tokens, phone numbers, links, rider notices, names and
+order status and the map entries (tokens, phone numbers, links, rider notices, names, rider ids and
 coordinates are redacted). Please attach it to issues about
 unknown states.
 

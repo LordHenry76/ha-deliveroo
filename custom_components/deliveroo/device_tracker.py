@@ -13,6 +13,8 @@ from .coordinator import DeliverooConfigEntry
 from .entity import DeliverooEntity
 
 PARALLEL_UPDATES = 0
+# State while the rider is on the map; keeps presence automations from counting them.
+RIDER_STATE = "Delivering"
 
 
 async def async_setup_entry(
@@ -47,6 +49,12 @@ class DeliverooRiderTracker(DeliverooEntity, TrackerEntity):
         """Return the rider longitude."""
         rider = self._rider
         return rider.longitude if rider and rider.position else None
+
+    @property
+    def location_name(self) -> str | None:
+        """Fixed state, so the rider never matches a zone (e.g. ``home``)."""
+        rider = self._rider
+        return RIDER_STATE if rider and rider.position else None
 
     @property
     def entity_picture(self) -> str | None:
