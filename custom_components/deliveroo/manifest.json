@@ -1,6 +1,7 @@
 {
   "domain": "deliveroo",
   "name": "Deliveroo",
+  "categories": ["productivity_information.shopping_groceries"],
   "codeowners": [
     "@LordHenry76"
   ],
