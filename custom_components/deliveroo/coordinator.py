@@ -15,6 +15,7 @@ from homeassistant.util import dt as dt_util
 from .api import (
     DeliverooAccount,
     DeliverooAuthError,
+    DeliverooBlockedError,
     DeliverooClient,
     DeliverooConnectionError,
     DeliverooError,
@@ -164,6 +165,12 @@ class DeliverooCoordinator(DataUpdateCoordinator[DeliverooData]):
             await self._async_read_page()
         except DeliverooAuthError as err:
             raise ConfigEntryAuthFailed("Deliveroo session expired") from err
+        except DeliverooBlockedError as err:
+            # The website answers 403 (not 401) to an expired session. The API
+            # has just rejected the token too, so this is not bot protection.
+            if err.status == 403:
+                raise ConfigEntryAuthFailed("Deliveroo session expired") from err
+            raise UpdateFailed(f"Deliveroo token recovery: {err}") from err
         except DeliverooError as err:
             raise UpdateFailed(f"Deliveroo token recovery: {err}") from err
         if self.client.token == previous:

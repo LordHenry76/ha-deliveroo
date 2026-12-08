@@ -293,8 +293,9 @@ async def _active_orders_flow() -> None:
             assert "Cookie" not in seen["headers"]  # the session cookie never goes to the API host
             with pytest.raises(api.DeliverooAuthError):
                 await client.async_get_active_orders("EXPIRED")
-            with pytest.raises(api.DeliverooBlockedError):
+            with pytest.raises(api.DeliverooBlockedError) as blocked:
                 await client.async_get_active_orders("LIMITED")
+            assert blocked.value.status == 429
     finally:
         await runner.cleanup()
         api.MARKETS.pop("test", None)
